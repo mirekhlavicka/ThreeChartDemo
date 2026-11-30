@@ -20,6 +20,8 @@
 		<PackageReference Include="Microsoft.AspNetCore.Components.WebAssembly.DevServer" Version="11.0.*" PrivateAssets="all" />
 		<!-- Expression parser (pure managed, no Reflection.Emit -> works in WebAssembly). Pin an exact version for production. -->
 		<PackageReference Include="NCalc" Version="5.*" />
+    <!-- Runs several copies of this app in Web Workers (no SharedArrayBuffer / special headers needed) -->
+    <PackageReference Include="SpawnDev.BlazorJS.WebWorkers" Version="3.2.9" />
 	</ItemGroup>
 
 </Project>

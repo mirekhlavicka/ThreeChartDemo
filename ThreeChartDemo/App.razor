@@ -1,8 +1,10 @@
 @using System.Diagnostics
 @using System.Globalization
 @using System.Runtime.InteropServices
+@using SpawnDev.BlazorJS.WebWorkers
 @implements IAsyncDisposable
 @inject IJSRuntime JS
+@inject WebWorkerService Workers
 
 <div class="layout">
     <aside class="panel @(_panelOpen ? "" : "collapsed")">
@@ -49,6 +51,9 @@
             </div>
             <label class="check">
                 <input type="checkbox" @bind="_settings.LaplacianSmoothing" /> Laplacian smoothing
+            </label>
+            <label class="check">
+                <input type="checkbox" @bind="_settings.UseWorkers" /> Compute frames in web workers (parallel)
             </label>
             <p class="hint">X / Y divisions define the initial coarse grid. A triangle is refined when f at its centre differs
                 from the linear interpolation of its vertices by more than epsilon times range of f.
@@ -157,6 +162,9 @@
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
+        // Every web worker runs its own copy of this app. Only the real browser window has a UI to set up.
+        //if (Workers.GlobalScope != SpawnDev.BlazorJS.GlobalScope.Window) return;
+
         if (!firstRender) return;
 
         _tCount = _settings.DivisionsT;
@@ -200,7 +208,7 @@
             if (_settings.Adaptive)
             {
                 // Refinement is too slow for the animation loop: build the mesh of EVERY time step now.
-                var surface = await AdaptiveSurface.BuildAsync(function, _settings, p =>
+                var surface = await AdaptiveSurface.BuildAsync(function, _settings, Workers, p =>
                 {
                     _progress = p;
                     StateHasChanged();
@@ -375,7 +383,7 @@
     {
         double t = s.TimeAt(k);
         _tText = t.ToString("G5", CultureInfo.InvariantCulture);
-        _info = $"Adaptive mesh: this frame {s.VertexCount(k):N0} vertices, {s.TriangleCount(k):N0} triangles " +
+        _info = $"Adaptive mesh ({(s.UsedWorkers ? "web workers" : "main thread")}): this frame {s.VertexCount(k):N0} vertices, {s.TriangleCount(k):N0} triangles " +
                 $"(all frames: {s.TotalTriangles:N0} triangles, ~{s.ApproxMegabytes:N1} MB). " +
                 $"f range [{s.FMin:G4}, {s.FMax:G4}]. {what}: {ms} ms.";
     }

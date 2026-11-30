@@ -1,3 +1,4 @@
+using SpawnDev.BlazorJS.WebWorkers;
 using ThreeChartDemo.Meshing;
 using ThreeChartDemo.Models;
 
@@ -10,21 +11,24 @@ public sealed record FrameBuffers(float[] Positions, float[] Colors, uint[] Indi
 /// All time steps of an adaptive chart: every step has its own mesh (precomputed up front,
 /// because refinement is too slow for the animation loop). Height scaling uses the range of
 /// ALL frames so the surface does not "breathe".
+/// The frames are independent, so they can be computed in parallel in Web Workers.
 /// </summary>
 public sealed class AdaptiveSurface
 {
     private readonly List<AdaptiveFrame> _frames;
     private readonly double _x0, _x1, _y0, _y1;
 
-    private AdaptiveSurface(List<AdaptiveFrame> frames, ChartSettings s, double fMin, double fMax)
+    private AdaptiveSurface(List<AdaptiveFrame> frames, ChartSettings s, double fMin, double fMax, bool usedWorkers)
     {
         _frames = frames;
         _x0 = s.XMin; _x1 = s.XMax; _y0 = s.YMin; _y1 = s.YMax;
         FMin = fMin; FMax = fMax;
+        UsedWorkers = usedWorkers;
     }
 
     public double FMin { get; }
     public double FMax { get; }
+    public bool UsedWorkers { get; }
     public int TimeDivisions => _frames.Count - 1;
     public double TimeAt(int k) => _frames[k].Time;
     public double[] Bounds => new[] { _x0, _x1, _y0, _y1, FMin, FMax };
@@ -35,16 +39,46 @@ public sealed class AdaptiveSurface
     public long TotalTriangles => _frames.Sum(fr => (long)fr.TriangleCount);
     public double ApproxMegabytes => _frames.Sum(fr => fr.VertexCount * 12L + fr.TriangleCount * 12L) / 1e6;
 
+    /// <param name="function">Already parsed formula (used for validation and for the main-thread path).</param>
+    /// <param name="workers">Web worker service; null (or unsupported browser, or UseWorkers off) = main thread.</param>
     public static async Task<AdaptiveSurface> BuildAsync(
         FunctionEvaluator function,
         ChartSettings s,
+        WebWorkerService? workers,
         Action<double>? progress = null,
         CancellationToken ct = default)
     {
+        bool useWorkers = workers is not null && s.UseWorkers && workers.WebWorkerSupported;
+
+        AdaptiveFrame[] frames = useWorkers
+            ? await BuildFramesInWorkersAsync(s, workers!, progress, ct)
+            : await BuildFramesOnMainThreadAsync(function, s, progress, ct);
+
+        double fMin = double.PositiveInfinity, fMax = double.NegativeInfinity;
+        foreach (var frame in frames)
+        {
+            foreach (float v in frame.F)
+            {
+                if (!float.IsFinite(v)) continue;
+                if (v < fMin) fMin = v;
+                if (v > fMax) fMax = v;
+            }
+        }
+
+        if (fMin > fMax)
+            throw new InvalidOperationException("The function has no finite values in the given intervals.");
+
+        return new AdaptiveSurface(frames.ToList(), s, fMin, fMax, useWorkers);
+    }
+
+    // ------------------------------------------------------------------ main thread (original path)
+
+    private static async Task<AdaptiveFrame[]> BuildFramesOnMainThreadAsync(
+        FunctionEvaluator function, ChartSettings s, Action<double>? progress, CancellationToken ct)
+    {
         var slicer = new TimeSlicer();
         int nt = s.DivisionsT;
-        var frames = new List<AdaptiveFrame>(nt + 1);
-        double fMin = double.PositiveInfinity, fMax = double.NegativeInfinity;
+        var frames = new AdaptiveFrame[nt + 1];
 
         for (int k = 0; k <= nt; k++)
         {
@@ -52,25 +86,71 @@ public sealed class AdaptiveSurface
             int frameIndex = k;
 
             Func<double, double, double> f = (x, y) => function.Evaluate(x, y, t);
-            var frame = await AdaptiveMesher.BuildFrameAsync(f, s, t, slicer,
+            frames[k] = await AdaptiveMesher.BuildFrameAsync(f, s, t, slicer,
                 p => progress?.Invoke((frameIndex + p) / (nt + 1)), ct);
-
-            frames.Add(frame);
-            foreach (float v in frame.F)
-            {
-                if (!float.IsFinite(v)) continue;
-                if (v < fMin) fMin = v;
-                if (v > fMax) fMax = v;
-            }
 
             await slicer.YieldIfNeededAsync(ct);
         }
-
-        if (fMin > fMax)
-            throw new InvalidOperationException("The function has no finite values in the given intervals.");
-
-        return new AdaptiveSurface(frames, s, fMin, fMax);
+        return frames;
     }
+
+    // ------------------------------------------------------------------ web workers
+
+    private static async Task<AdaptiveFrame[]> BuildFramesInWorkersAsync(
+        ChartSettings s, WebWorkerService workers, Action<double>? progress, CancellationToken ct)
+    {
+        int nt = s.DivisionsT;
+        var frames = new AdaptiveFrame[nt + 1];
+
+        // Never more requests in flight than there are workers in the pool.
+        int poolSize = workers.TaskPool.MaxPoolSize;
+        if (poolSize <= 0) poolSize = 8;
+        using var gate = new SemaphoreSlim(poolSize);
+
+        int completed = 0;
+        progress?.Invoke(0);
+
+        var tasks = Enumerable.Range(0, nt + 1).Select(async k =>
+        {
+            double t = s.TMin + (s.TMax - s.TMin) * k / nt;
+
+            await gate.WaitAsync(ct);
+            try
+            {
+                // The expression is shipped to a worker: the arguments (settings, t) are serialized,
+                // BuildFrameInWorkerAsync runs there, and the returned FrameDto comes back.
+                FrameDto dto = await workers.TaskPool.Run(() => BuildFrameInWorkerAsync(s, t));
+                frames[k] = dto.ToFrame();
+            }
+            finally
+            {
+                gate.Release();
+            }
+
+            progress?.Invoke(Interlocked.Increment(ref completed) / (nt + 1.0));
+        }).ToArray();
+
+        await Task.WhenAll(tasks);
+        return frames;
+    }
+
+    /// <summary>
+    /// Runs INSIDE a web worker (a separate copy of the app): builds the adaptive mesh of one time step.
+    /// Must be public static: the worker finds it by name. The worker has no UI to keep responsive,
+    /// so the time slicer never yields.
+    /// </summary>
+    public static async Task<FrameDto> BuildFrameInWorkerAsync(ChartSettings s, double t)
+    {
+        var function = new FunctionEvaluator(s.Formula);
+        Func<double, double, double> f = (x, y) => function.Evaluate(x, y, t);
+
+        var frame = await AdaptiveMesher.BuildFrameAsync(
+            f, s, t, new TimeSlicer(int.MaxValue), progress: null, CancellationToken.None);
+
+        return FrameDto.From(frame);
+    }
+
+    // ------------------------------------------------------------------ display buffers
 
     /// <summary>Normalises frame k into the display box and builds colours + index buffer.</summary>
     public FrameBuffers GetBuffers(int k)

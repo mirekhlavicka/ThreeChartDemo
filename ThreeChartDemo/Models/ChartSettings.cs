@@ -30,6 +30,8 @@ public sealed class ChartSettings
     public int MaxTriangles { get; set; } = 60000;
     /// <summary>After refinement move every interior vertex to the average of its neighbours (then re-evaluate f there).</summary>
     public bool LaplacianSmoothing { get; set; } = true;
+    /// <summary>Precompute the frames of the adaptive chart in parallel in Web Workers.</summary>
+    public bool UseWorkers { get; set; } = true;
 
     public const int MaxDivisions = 500;
     public const int MaxTimeDivisions = 5000;
