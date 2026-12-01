@@ -11,14 +11,32 @@
         <h1>Adaptive 3D function graph</h1>
         <p class="hint">Blazor WebAssembly AOT + NCalc + ThreeJS</p>
 
-        <label for="formula">f(x, y, t) =</label>
+        <div class="grid2">
+            <button type="button" class="@(!_settings.SolveHeatEquation ? "active" : "")"
+                    disabled="@_creating" @onclick="() => SetModeAsync(false)">
+                Function f(x, y, t)
+            </button>
+            <button type="button" class="@(_settings.SolveHeatEquation ? "active" : "")"
+                    disabled="@_creating" @onclick="() => SetModeAsync(true)">
+                Heat eq. u_t = Δu
+            </button>
+        </div>
+
+        @if (_settings.SolveHeatEquation)
+        {
+            <p class="hint">Solves u_t = u_xx + u_yy with homogeneous Neumann BC (∂u/∂n = 0) via Explicit Euler and cotangent Laplacian.</p>
+        }
+
+        <label for="formula">
+            @(_settings.SolveHeatEquation ? "Initial value u(x, y, t₀) = f(x, y) =" : "f(x, y, t) =")
+        </label>
         <textarea id="formula" class="formula" rows="5" spellcheck="false" autocomplete="off"
                   @bind="_settings.Formula" @bind:event="oninput"></textarea>
 
         <label>Examples
             <select @bind="_selectedExample" @bind:after="ApplyExample">
                 <option value="">Choose an example…</option>
-                @foreach (var ex in Examples)
+                @foreach (var ex in CurrentExamples)
                 {
                     <option value="@ex.Formula">@ex.Name</option>
                 }
@@ -40,7 +58,8 @@
         </div>
 
         <label class="check">
-            <input type="checkbox" @bind="_settings.Adaptive" /> Adaptive mesh (all frames precomputed)
+            <input type="checkbox" @bind="_settings.Adaptive" />
+            @(_settings.SolveHeatEquation ? "Adaptive mesh (initial f only, fixed in time)" : "Adaptive mesh (all frames precomputed)")
         </label>
         @if (_settings.Adaptive)
         {
@@ -52,12 +71,22 @@
             <label class="check">
                 <input type="checkbox" @bind="_settings.LaplacianSmoothing" /> Laplacian smoothing
             </label>
-            <label class="check">
-                <input type="checkbox" @bind="_settings.UseWorkers" /> Compute frames in web workers (parallel)
-            </label>
-            <p class="hint">X / Y divisions define the initial coarse grid. A triangle is refined when f at its centre differs
-                from the linear interpolation of its vertices by more than epsilon times range of f.
-            </p>
+            @if (!_settings.SolveHeatEquation)
+            {
+                <label class="check">
+                    <input type="checkbox" @bind="_settings.UseWorkers" /> Compute frames in web workers (parallel)
+                </label>
+                <p class="hint">X / Y divisions define the initial coarse grid. A triangle is refined when f at its centre differs
+                    from the linear interpolation of its vertices by more than epsilon times range of f.
+                </p>
+            }
+            else
+            {
+                <label class="check disabled">
+                    <input type="checkbox" checked="false" disabled /> Web workers disabled (single-thread evolution)
+                </label>
+                <p class="hint">X / Y divisions define the initial coarse grid, refined once on initial f(x, y) and kept fixed during PDE time evolution.</p>
+            }
         }
 
         <label>Speed (time steps per second)
@@ -66,7 +95,9 @@
 
         <button type="button" class="primary" disabled="@_creating" @onclick="CreateChartAsync">
             @(_creating
-                ? (_settings.Adaptive ? $"Precomputing frames… {_progress:P0}" : $"Computing… {_progress:P0}")
+                ? (_settings.SolveHeatEquation
+                    ? $"Solving PDE… {_progress:P0}"
+                    : (_settings.Adaptive ? $"Precomputing frames… {_progress:P0}" : $"Computing… {_progress:P0}"))
                 : "Create graph")
         </button>
 
@@ -101,11 +132,11 @@
         <details>
             <summary>Syntax help</summary>
             <p>
-                Variables <code>x</code>, <code>y</code>, <code>t</code>; constants <code>pi</code>, <code>e</code>.<br />
+                Variables <code>x</code>, <code>y</code> (and <code>t</code> in function mode; initial value <code>f(x, y)</code> in heat mode must not depend on <code>t</code>); constants <code>pi</code>, <code>e</code>.<br />
                 Functions (any letter case): <code>sin cos tan asin acos atan atan2 sqrt abs exp log log10 pow floor ceiling round min max sign if</code>.<br />
                 Power: <code>pow(x, 2)</code> (the <code>^</code> operator is not power).<br />
-                Points where f is undefined (NaN, ∞) are left as holes.<br />
-                Animation runs t from T min to T max and back, forever.
+                Points where f is undefined (NaN, ∞) are left as holes (insulated in heat mode).<br />
+                Animation ping-pongs t in function mode, and loops t₀ → tₘₐₓ in heat mode.
             </p>
         </details>
     </aside>
@@ -118,7 +149,7 @@
 </div>
 
 @code {
-    private static readonly (string Name, string Formula)[] Examples =
+    private static readonly (string Name, string Formula)[] FunctionExamples =
     {
         ("Traveling waves", "sin(x + t) + cos(y - t)"),
         ("Plane wave", "sin(x + t) + cos(x + t)"),
@@ -131,6 +162,21 @@
         ("Advanced", "x*sin(2*x + t) + y*cos(2*y - t)"),
     };
 
+    private static readonly (string Name, string Formula)[] HeatExamples =
+    {
+        ("Hot & cold peaks (dipole)", "3 * exp(-((x - 2.5)*(x - 2.5) + y*y)) - 3 * exp(-((x + 2.5)*(x + 2.5) + y*y))"),
+        ("Sharp Gaussian pulse (good for adaptive)", "4 * exp(-(x*x + y*y) * 2)"),
+        ("Square block (step, good for adaptive)", "if(max(abs(x), abs(y)) < 2, 1, 0)"),
+        ("Circular ring (good for adaptive)", "exp(-pow(sqrt(x*x + y*y) - 3, 2) * 3)"),
+        ("Corner hot spot (Neumann wall reflection)", "4 * exp(-((x - 5)*(x - 5) + (y - 5)*(y - 5)))"),
+        ("Four spots (quadrupole)", "exp(-((x-3)*(x-3)+(y-3)*(y-3))) + exp(-((x+3)*(x+3)+(y+3)*(y+3))) - exp(-((x-3)*(x-3)+(y+3)*(y+3))) - exp(-((x+3)*(x+3)+(y-3)*(y-3)))"),
+        ("Cosine eigenmode", "cos(x / 2) * cos(y / 2)"),
+        ("Insulated circular disk (domain hole)", "if(x*x + y*y <= 30, sin(x) + cos(y), sqrt(-1))"),
+    };
+
+    private (string Name, string Formula)[] CurrentExamples =>
+        _settings.SolveHeatEquation ? HeatExamples : FunctionExamples;
+
     private string _selectedExample = "";
 
     private readonly ChartSettings _settings = new();
@@ -138,10 +184,11 @@
     private IJSObjectReference? _module;
 
     // Exactly one of these is set after a chart was created:
-    private SurfaceMeshBuilder? _builder;     // uniform grid: one mesh, heights recomputed every frame
-    private AdaptiveSurface? _adaptive;       // adaptive: one precomputed mesh per time step
+    private SurfaceMeshBuilder? _builder;     // uniform grid f(x,y,t): one mesh, heights recomputed every frame
+    private AdaptiveSurface? _adaptive;       // adaptive f(x,y,t): one precomputed mesh per time step
+    private HeatSurface? _heat;               // heat equation u_t = Δu: fixed mesh, single-thread Explicit Euler
 
-    private bool HasChart => _builder is not null || _adaptive is not null;
+    private bool HasChart => _builder is not null || _adaptive is not null || _heat is not null;
 
     private bool _busy;           // grid is being evaluated / frame is being sent (blocks overlapping work)
     private bool _creating;       // "Create chart" in progress
@@ -162,9 +209,6 @@
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
-        // Every web worker runs its own copy of this app. Only the real browser window has a UI to set up.
-        //if (Workers.GlobalScope != SpawnDev.BlazorJS.GlobalScope.Window) return;
-
         if (!firstRender) return;
 
         _tCount = _settings.DivisionsT;
@@ -173,17 +217,61 @@
         await _module.InvokeVoidAsync("setHeatMap", _heatMap);
         await _module.InvokeVoidAsync("setContours", _contours);
 
-        // Deep link: ?sample=Plane%20wave loads that example instead of the default formula.
+        // Deep links: ?mode=heat and/or ?sample=...
+        var mode = await _module.InvokeAsync<string?>("getQueryParam", "mode");
+        if (string.Equals(mode, "heat", StringComparison.OrdinalIgnoreCase))
+        {
+            _settings.SolveHeatEquation = true;
+            _settings.Formula = HeatExamples[0].Formula;
+        }
+
         var sampleName = await _module.InvokeAsync<string?>("getQueryParam", "sample");
         if (!string.IsNullOrWhiteSpace(sampleName))
         {
-            var sample = Examples.FirstOrDefault(e =>
+            var heatSample = HeatExamples.FirstOrDefault(e =>
                 string.Equals(e.Name, sampleName.Trim(), StringComparison.OrdinalIgnoreCase));
-            if (sample.Formula is not null)
-                _settings.Formula = sample.Formula;
+            var funcSample = FunctionExamples.FirstOrDefault(e =>
+                string.Equals(e.Name, sampleName.Trim(), StringComparison.OrdinalIgnoreCase));
+
+            if (_settings.SolveHeatEquation && heatSample.Formula is not null)
+                _settings.Formula = heatSample.Formula;
+            else if (!_settings.SolveHeatEquation && funcSample.Formula is not null)
+                _settings.Formula = funcSample.Formula;
+            else if (heatSample.Formula is not null)
+            {
+                _settings.SolveHeatEquation = true;
+                _settings.Formula = heatSample.Formula;
+            }
+            else if (funcSample.Formula is not null)
+            {
+                _settings.SolveHeatEquation = false;
+                _settings.Formula = funcSample.Formula;
+            }
         }
 
-        await CreateChartAsync();   // draw the (default or selected) function immediately
+        await CreateChartAsync();   // draw the (default or selected) chart immediately
+    }
+
+    private async Task SetModeAsync(bool solveHeat)
+    {
+        if (_settings.SolveHeatEquation == solveHeat) return;
+
+        _settings.SolveHeatEquation = solveHeat;
+        _error = null;
+
+        if (solveHeat)
+        {
+            if (FunctionExamples.Any(e => e.Formula == _settings.Formula))
+                _settings.Formula = HeatExamples[0].Formula;
+        }
+        else
+        {
+            if (HeatExamples.Any(e => e.Formula == _settings.Formula))
+                _settings.Formula = FunctionExamples[0].Formula;
+        }
+
+        if (_module is not null)
+            await _module.InvokeVoidAsync("setQueryParam", "mode", solveHeat ? "heat" : "func");
     }
 
     // ---------------------------------------------------------------- chart creation
@@ -202,10 +290,29 @@
 
         try
         {
-            var function = new FunctionEvaluator(_settings.Formula);   // parse (throws FormatException)
+            var function = new FunctionEvaluator(_settings.Formula, allowTime: !_settings.SolveHeatEquation);
             var sw = Stopwatch.StartNew();
 
-            if (_settings.Adaptive)
+            if (_settings.SolveHeatEquation)
+            {
+                var heat = await HeatSurface.BuildAsync(function, _settings, p =>
+                {
+                    _progress = p;
+                    StateHasChanged();
+                });
+
+                await _module.InvokeVoidAsync("setMesh",
+                    ToBytes(heat.Positions), ToBytes(heat.Colors), ToBytes(heat.Indices), heat.Bounds);
+
+                _heat = heat;
+                _adaptive = null;
+                _builder = null;
+                _tCount = heat.TimeDivisions;
+                _tIndex = 0;
+                _stepIndex = 0;
+                ShowHeatInfo(heat, 0, sw.ElapsedMilliseconds, "Solved in");
+            }
+            else if (_settings.Adaptive)
             {
                 // Refinement is too slow for the animation loop: build the mesh of EVERY time step now.
                 var surface = await AdaptiveSurface.BuildAsync(function, _settings, Workers, p =>
@@ -218,6 +325,7 @@
 
                 _adaptive = surface;
                 _builder = null;
+                _heat = null;
                 _tCount = surface.TimeDivisions;
                 _tIndex = 0;
                 _stepIndex = 0;
@@ -234,6 +342,7 @@
 
                 _builder = builder;
                 _adaptive = null;
+                _heat = null;
                 _tCount = builder.TimeDivisions;
                 _tIndex = 0;
                 _stepIndex = 0;
@@ -268,9 +377,8 @@
 
     /// <summary>
     /// The animation loop: once per browser frame (requestAnimationFrame) check whether the next
-    /// time step is due; if so show it. Uniform mode: evaluate f in C# and update the vertices.
-    /// Adaptive mode: send the precomputed mesh of that time step.
-    /// t goes tMin -> tMax -> tMin -> ... forever (ping-pong) until paused.
+    /// time step is due; if so show it. Function mode ping-pongs tMin -> tMax -> tMin; heat mode
+    /// runs forward tMin -> tMax and restarts from tMin.
     /// </summary>
     private async Task RunAnimationAsync()
     {
@@ -291,7 +399,11 @@
                 lastStep = now;
 
                 _stepIndex++;
-                await RenderTimeIndexAsync(PingPong(_stepIndex, _tCount));
+                int nextIndex = _heat is not null
+                    ? (int)(_stepIndex % (_tCount + 1))
+                    : PingPong(_stepIndex, _tCount);
+
+                await RenderTimeIndexAsync(nextIndex);
             }
         }
         catch (Exception ex) when (ex is JSDisconnectedException or TaskCanceledException) { }
@@ -320,7 +432,19 @@
         {
             var sw = Stopwatch.StartNew();
 
-            if (_adaptive is { } surface)
+            if (_heat is { } heat)
+            {
+                heat.ApplyFrame(k);
+                await _module.InvokeVoidAsync("updateMesh",
+                    ToBytes(heat.Positions),
+                    ToBytes(heat.Colors),
+                    null,           // fixed mesh: topology never changes during evolution
+                    heat.Bounds);
+
+                _tIndex = k;
+                ShowHeatInfo(heat, k, sw.ElapsedMilliseconds, "Frame");
+            }
+            else if (_adaptive is { } surface)
             {
                 // The mesh differs in every frame (other vertex count, other triangles): send it whole.
                 await SendMeshAsync("setMesh", surface.GetBuffers(k), surface.Bounds, withIndices: true);
@@ -388,6 +512,16 @@
                 $"f range [{s.FMin:G4}, {s.FMax:G4}]. {what}: {ms} ms.";
     }
 
+    private void ShowHeatInfo(HeatSurface h, int k, long ms, string what)
+    {
+        double t = h.TimeAt(k);
+        _tText = t.ToString("G5", CultureInfo.InvariantCulture);
+        string meshKind = h.AdaptiveMesh ? "adaptive fixed mesh" : "uniform mesh";
+        _info = $"Heat eq. ({meshKind}, main thread): {h.VertexCount:N0} vertices, {h.TriangleCount:N0} triangles, " +
+                $"dt = {h.EulerDt:G3} ({h.SubstepsPerFrame} Euler substeps/frame). " +
+                $"u range [{h.FMin:G4}, {h.FMax:G4}]. {what}: {ms} ms.";
+    }
+
     // float[] / uint[] -> byte[]: .NET sends byte[] to JS as a Uint8Array (binary, no JSON).
     private static byte[] ToBytes(ReadOnlySpan<float> data) => MemoryMarshal.AsBytes(data).ToArray();
     private static byte[] ToBytes(ReadOnlySpan<uint> data) => MemoryMarshal.AsBytes(data).ToArray();
@@ -399,7 +533,7 @@
             _settings.Formula = _selectedExample;
 
             // remember the choice in the address bar (no reload): ?sample=Plane%20wave
-            var sample = Examples.FirstOrDefault(e => e.Formula == _selectedExample);
+            var sample = CurrentExamples.FirstOrDefault(e => e.Formula == _selectedExample);
             if (sample.Name is not null && _module is not null)
                 await _module.InvokeVoidAsync("setQueryParam", "sample", sample.Name);
         }

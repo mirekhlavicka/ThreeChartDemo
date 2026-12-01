@@ -17,6 +17,18 @@ public static class AdaptiveMesher
         Action<double>? progress = null,
         CancellationToken ct = default)
     {
+        var mesh = await BuildMeshAsync(f, s, slicer, progress, ct);
+        return mesh.ToFrame(time);
+    }
+
+    /// <summary>Builds and returns the refined TriMesh (retaining double-precision geometry for PDE assembly).</summary>
+    public static async Task<TriMesh> BuildMeshAsync(
+        Func<double, double, double> f,
+        ChartSettings s,
+        TimeSlicer slicer,
+        Action<double>? progress = null,
+        CancellationToken ct = default)
+    {
         // 1) initial uniform mesh: grid, each cell cut into two triangles
         var mesh = TriMesh.CreateGrid(s.XMin, s.XMax, s.YMin, s.YMax, s.DivisionsX, s.DivisionsY);
 
@@ -107,7 +119,7 @@ public static class AdaptiveMesher
         }
 
         progress?.Invoke(1.0);
-        return mesh.ToFrame(time);
+        return mesh;
     }
 
     /// <summary>
