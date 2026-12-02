@@ -14,6 +14,8 @@ html, body { margin:0; height:100%; overflow:hidden; background:var(--bg); color
 .view { flex:1 1 0; min-width:0; min-height:0; position:relative; overflow:hidden; }
 .view canvas { position:absolute; inset:0; width:100%; height:100%; display:block; touch-action:none; }
 
+.panel { position:relative; }
+.panel h1 { padding-right:36px; }
 .panel-toggle { position:absolute; top:8px; right:8px; z-index:5; padding:6px 10px; background:rgba(24,32,42,.85); backdrop-filter:blur(4px); }
 
 label { display:flex; flex-direction:column; gap:4px; font-size:12px; color:#9fb0c0; }

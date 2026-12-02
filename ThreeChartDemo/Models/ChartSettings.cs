@@ -1,15 +1,31 @@
 namespace ThreeChartDemo.Models;
 
+/// <summary>What the chart shows.</summary>
+public enum ChartMode
+{
+    /// <summary>Visualize a known function f(x, y, t).</summary>
+    Function,
+    /// <summary>Solve the heat equation u_t = u_xx + u_yy with u(x, y, t0) = f(x, y).</summary>
+    Heat,
+    /// <summary>Solve the wave equation u_tt + γ u_t = u_xx + u_yy with u(x, y, t0) = f(x, y), u_t(x, y, t0) = g(x, y).</summary>
+    Wave,
+}
+
 /// <summary>User input from the UI.</summary>
 public sealed class ChartSettings
 {
-    /// <summary>
-    /// false: visualize known function f(x, y, t);
-    /// true : solve heat equation u_t = u_xx + u_yy with initial condition u(x, y, t0) = f(x, y).
-    /// </summary>
-    public bool SolveHeatEquation { get; set; } = false;
+    public ChartMode Mode { get; set; } = ChartMode.Function;
+
+    /// <summary>true for the PDE modes (heat, wave): Formula is the time-independent initial value f(x, y).</summary>
+    public bool IsPde => Mode != ChartMode.Function;
 
     public string Formula { get; set; } = "sin(x + t) + cos(y - t)";
+
+    /// <summary>Wave mode only: initial velocity u_t(x, y, t0) = g(x, y).</summary>
+    public string VelocityFormula { get; set; } = "0";
+
+    /// <summary>Wave mode only: damping coefficient γ ≥ 0 in u_tt + γ u_t = Δu.</summary>
+    public double Damping { get; set; } = 0;
 
     public double XMin { get; set; } = -6.28;
     public double XMax { get; set; } = 6.28;
@@ -18,15 +34,15 @@ public sealed class ChartSettings
     public double TMin { get; set; } = 0;
     public double TMax { get; set; } = 6.28;
 
-    public int DivisionsX { get; set; } = 20;
-    public int DivisionsY { get; set; } = 20;
+    public int DivisionsX { get; set; } = 40;
+    public int DivisionsY { get; set; } = 40;
     public int DivisionsT { get; set; } = 60;
 
     /// <summary>Animation speed: how many time steps are shown per second.</summary>
     public int StepsPerSecond { get; set; } = 20;
 
     // ---- adaptive meshing ----
-    /// <summary>true: locally refined triangle mesh (per frame for f(x,y,t), or once on initial f(x,y) for heat equation).</summary>
+    /// <summary>true: locally refined triangle mesh (per frame for f(x,y,t), or once on the initial values for the PDE modes).</summary>
     public bool Adaptive { get; set; } = false;
     /// <summary>Refine a triangle when |f(centre) - linear interpolation of its vertices| exceeds this * (fmax - fmin).</summary>
     public double Epsilon { get; set; } = 0.005;
@@ -46,7 +62,12 @@ public sealed class ChartSettings
     public string? Validate()
     {
         if (string.IsNullOrWhiteSpace(Formula))
-            return SolveHeatEquation ? "Enter an initial value function f(x, y)." : "Enter a function f(x, y, t).";
+            return IsPde ? "Enter an initial value function f(x, y)." : "Enter a function f(x, y, t).";
+        if (Mode == ChartMode.Wave)
+        {
+            if (string.IsNullOrWhiteSpace(VelocityFormula)) return "Enter an initial velocity function g(x, y) (e.g. 0).";
+            if (!double.IsFinite(Damping) || Damping < 0) return "Damping must be 0 or greater.";
+        }
         if (!double.IsFinite(XMin) || !double.IsFinite(XMax) || XMin >= XMax) return "X interval: min must be less than max.";
         if (!double.IsFinite(YMin) || !double.IsFinite(YMax) || YMin >= YMax) return "Y interval: min must be less than max.";
         if (!double.IsFinite(TMin) || !double.IsFinite(TMax) || TMin >= TMax) return "T interval: min must be less than max.";

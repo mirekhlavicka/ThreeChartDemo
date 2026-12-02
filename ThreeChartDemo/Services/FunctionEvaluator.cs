@@ -35,7 +35,7 @@ public sealed class FunctionEvaluator
             _expression.EvaluateParameter += static (name, _) =>
             {
                 if (string.Equals(name, "t", StringComparison.OrdinalIgnoreCase))
-                    throw new FormatException("Variable 't' is not allowed here: the initial value f(x, y) must not depend on t.");
+                    throw new FormatException("Variable 't' is not allowed here: an initial value must not depend on t.");
             };
         }
 
