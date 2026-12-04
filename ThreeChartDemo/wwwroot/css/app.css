@@ -43,7 +43,38 @@ button:disabled { opacity:.65; cursor:default; }
 .msg { padding:8px 10px; border-radius:6px; background:#0f141a; border:1px solid var(--line); font-size:12px; color:#9fb0c0; }
 .msg.error { border-color:var(--err); color:var(--err); }
 details { font-size:12px; color:#9fb0c0; }
+.mode-info summary { cursor:pointer; }
+.mode-info .hint { margin:6px 0 0; }
 code { background:#0f141a; padding:1px 4px; border-radius:4px; }
+
+.constraints-summary code { word-break:break-all; }
+
+/* Pseudo-modal dialog: dims and blocks the page until closed. */
+.modal-backdrop { position:fixed; inset:0; z-index:100; background:rgba(0,0,0,.55); display:grid; place-items:center; padding:16px; }
+.modal { width:min(620px, 100%); max-height:100%; overflow:auto; background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:18px; display:flex; flex-direction:column; gap:10px; box-shadow:0 12px 40px rgba(0,0,0,.5); }
+.modal h2 { margin:0; font-size:17px; }
+.modal .hint { line-height:1.5; }
+.modal-buttons { display:flex; gap:8px; align-items:center; }
+.modal-buttons .spacer { flex:1 1 auto; }
+
+/* Boundary conditions dialog: the boundary drawn in math coordinates (y negated), parts clickable. */
+.bc-modal { width:min(760px, 100%); }
+.bc-modal:focus { outline:none; }
+.bc-view { width:100%; max-height:46vh; background:#0d1218; border:1px solid var(--line); border-radius:8px; }
+.bc-box { fill:none; stroke:#3a4654; stroke-width:1; stroke-dasharray:4 4; vector-effect:non-scaling-stroke; }
+.bc-part { cursor:pointer; }
+.bc-hit { fill:none; stroke:transparent; stroke-width:16; vector-effect:non-scaling-stroke; pointer-events:stroke; }
+.bc-line { fill:none; stroke:#7f8ea0; stroke-width:2.5; stroke-linejoin:round; vector-effect:non-scaling-stroke; }
+.bc-part:hover .bc-line { stroke:#c9d4df; stroke-width:4; }
+.bc-part.dirichlet .bc-line { stroke:#ff5533; stroke-width:4; }
+.bc-part.dirichlet:hover .bc-line { stroke:#ff8866; }
+.bc-corner { fill:#c9d4df; pointer-events:none; }
+.bc-label { fill:#e8eef5; stroke:#0d1218; stroke-width:3px; paint-order:stroke; vector-effect:non-scaling-stroke; text-anchor:middle; dominant-baseline:middle; pointer-events:none; font-weight:600; }
+.bc-list { display:flex; flex-direction:column; gap:4px; max-height:26vh; overflow:auto; }
+.bc-row { display:flex; flex-wrap:wrap; align-items:center; gap:4px 12px; }
+.bc-row code { word-break:break-all; }
+.bc-formula { display:flex; align-items:center; gap:6px; flex:1 1 220px; }
+.bc-formula input { flex:1 1 auto; font-family:ui-monospace, Consolas, monospace; }
 
 #blazor-error-ui { display:none; position:fixed; left:0; right:0; bottom:0; padding:10px 20px; background:#5a1d1d; z-index:1000; }
 #blazor-error-ui .dismiss { cursor:pointer; position:absolute; right:12px; top:8px; }

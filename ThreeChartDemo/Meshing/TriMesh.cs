@@ -91,6 +91,44 @@ public sealed class TriMesh
         return mesh;
     }
 
+    /// <summary>
+    /// Mesh from any conforming triangulation (3 vertex ids per triangle). Triangles are made counter-clockwise
+    /// and the neighbours are found from the shared edges. Values f are NaN until you call <see cref="SetF"/>.
+    /// </summary>
+    public static TriMesh FromTriangles(double[] x, double[] y, int[] triangles)
+    {
+        int nv = x.Length, nt = triangles.Length / 3;
+        var mesh = new TriMesh(Math.Max(nv * 2, 16), Math.Max(nt * 2, 16));
+
+        for (int v = 0; v < nv; v++)
+            mesh.AddVertex(x[v], y[v], double.NaN);
+
+        var open = new Dictionary<long, int>(nt * 2, PairKey.Comparer);   // edge (lo, hi) -> tri * 3 + edge, until its twin is found
+        for (int i = 0; i < nt; i++)
+        {
+            int a = triangles[i * 3], b = triangles[i * 3 + 1], c = triangles[i * 3 + 2];
+            if ((x[b] - x[a]) * (y[c] - y[a]) - (x[c] - x[a]) * (y[b] - y[a]) < 0)
+                (b, c) = (c, b);
+            int t = mesh.AddTriangle(a, b, c);
+
+            for (int e = 0; e < 3; e++)
+            {
+                int p = mesh.Vertex(t, (e + 1) % 3), q = mesh.Vertex(t, (e + 2) % 3);
+                long key = p < q ? ((long)p << 32) | (uint)q : ((long)q << 32) | (uint)p;
+                if (open.Remove(key, out int other))
+                {
+                    mesh._n[t * 3 + e] = other / 3;
+                    mesh._n[other] = t;
+                }
+                else
+                {
+                    open[key] = t * 3 + e;
+                }
+            }
+        }
+        return mesh;
+    }
+
     private int AddVertex(double x, double y, double f)
     {
         if (_vertexCount == _x.Length)

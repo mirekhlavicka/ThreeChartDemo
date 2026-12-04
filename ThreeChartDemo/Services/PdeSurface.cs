@@ -21,9 +21,14 @@ public abstract class PdeSurface
         float[][] frames,
         ChartSettings s,
         double dt,
-        int substepsPerFrame)
+        int substepsPerFrame,
+        DirichletBoundary? dirichlet)
     {
         _frames = frames;
+        DirichletEdges = dirichlet?.Edges ?? [];
+        DirichletParts = dirichlet?.Parts ?? 0;
+        UnmatchedDirichlet = dirichlet?.UnmatchedConditions ?? 0;
+        DirichletTimeDependent = dirichlet?.TimeDependent ?? false;
         _x0 = s.XMin; _x1 = s.XMax;
         _y0 = s.YMin; _y1 = s.YMax;
         _t0 = s.TMin; _t1 = s.TMax;
@@ -83,6 +88,14 @@ public abstract class PdeSurface
     public double TimeStep { get; }
     public int SubstepsPerFrame { get; }
 
+    /// <summary>Boundary edges with a Dirichlet condition, as vertex id pairs (drawn highlighted).</summary>
+    public uint[] DirichletEdges { get; }
+    /// <summary>Number of boundary parts with a Dirichlet condition (the rest is homogeneous Neumann).</summary>
+    public int DirichletParts { get; }
+    /// <summary>Dirichlet conditions that matched no boundary part and were ignored.</summary>
+    public int UnmatchedDirichlet { get; }
+    public bool DirichletTimeDependent { get; }
+
     public int TimeDivisions => _frames.Length - 1;
     public int VertexCount => _positions.Length / 3;
     public int TriangleCount => _indices.Length / 3;
@@ -132,7 +145,7 @@ public abstract class PdeSurface
                 f.Evaluate, g is null ? null : g.Evaluate, s, slicer, progress, ct);
         }
 
-        var mesh = TriMesh.CreateGrid(s.XMin, s.XMax, s.YMin, s.YMax, s.DivisionsX, s.DivisionsY);
+        var mesh = await DomainMesher.CreateInitialMeshAsync(s, slicer, ct);
         for (int v = 0; v < mesh.VertexCount; v++)
         {
             mesh.SetF(v, f.Evaluate(mesh.X(v), mesh.Y(v)));

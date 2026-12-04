@@ -44,8 +44,8 @@ public static class AdaptiveMesher
         Action<double>? progress = null,
         CancellationToken ct = default)
     {
-        // 1) initial uniform mesh: grid, each cell cut into two triangles
-        var mesh = TriMesh.CreateGrid(s.XMin, s.XMax, s.YMin, s.YMax, s.DivisionsX, s.DivisionsY);
+        // 1) initial mesh: uniform grid (each cell cut into two triangles), or the domain of the constraints
+        var mesh = await DomainMesher.CreateInitialMeshAsync(s, slicer, ct);
 
         // 2) f (and g) in vertices, and their ranges on the base grid, before any refinement
         var gValues = g is null ? null : new VertexValues(g);

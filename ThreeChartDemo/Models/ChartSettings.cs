@@ -34,6 +34,20 @@ public sealed class ChartSettings
     public double TMin { get; set; } = 0;
     public double TMax { get; set; } = 6.28;
 
+    /// <summary>
+    /// Optional domain inside the X / Y rectangle: inequalities combined with and / or, e.g.
+    /// "x*x + y*y &lt; 36 and x &lt; 0 or y &gt; 0". Empty = the whole rectangle. See Meshing/DomainExpression.
+    /// </summary>
+    public string Constraints { get; set; } = "";
+
+    public bool HasConstraints => !string.IsNullOrWhiteSpace(Constraints);
+
+    /// <summary>
+    /// Heat and wave mode: Dirichlet conditions on chosen parts of the boundary (the rest is Neumann).
+    /// Empty = homogeneous Neumann everywhere.
+    /// </summary>
+    public List<DirichletCondition> Dirichlet { get; set; } = new();
+
     public int DivisionsX { get; set; } = 40;
     public int DivisionsY { get; set; } = 40;
     public int DivisionsT { get; set; } = 60;
@@ -68,6 +82,8 @@ public sealed class ChartSettings
             if (string.IsNullOrWhiteSpace(VelocityFormula)) return "Enter an initial velocity function g(x, y) (e.g. 0).";
             if (!double.IsFinite(Damping) || Damping < 0) return "Damping must be 0 or greater.";
         }
+        if (IsPde && Dirichlet.Any(c => string.IsNullOrWhiteSpace(c.Formula)))
+            return "Enter a formula for every Dirichlet boundary condition (e.g. 0).";
         if (!double.IsFinite(XMin) || !double.IsFinite(XMax) || XMin >= XMax) return "X interval: min must be less than max.";
         if (!double.IsFinite(YMin) || !double.IsFinite(YMax) || YMin >= YMax) return "Y interval: min must be less than max.";
         if (!double.IsFinite(TMin) || !double.IsFinite(TMax) || TMin >= TMax) return "T interval: min must be less than max.";

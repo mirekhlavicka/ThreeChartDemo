@@ -9,12 +9,14 @@ let host, renderer, scene, camera, controls, resizeObserver;
 let surface = null;
 let wire = null;                 // line overlay (edges of the triangles), child of `surface`
 let wireVisible = true;
+let boundaryLines = null;       // Dirichlet boundary parts (heat / wave mode), child of `surface`
 let heat = null;                 // heat map on the floor (shares the surface geometry), child of `surface`
 let heatVisible = true;
 let labels = null;
 let labelKey = "";
 
 const wireMaterial = new THREE.LineBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.15 });
+const boundaryMaterial = new THREE.LineBasicMaterial({ color: 0xff5533 });
 
 // ---- heat map material ----
 // The heat map is the SAME mesh as the surface (same BufferGeometry object, so it follows every
@@ -219,12 +221,37 @@ function disposeWire() {
     wire = null;
 }
 
+/** Highlights the Dirichlet boundary edges (vertex id pairs) of the current surface; empty = none. */
+export function setBoundaryLines(edgeBytes) {
+    disposeBoundaryLines();
+    if (!surface) return;
+    const edges = asUint32(edgeBytes);
+    if (edges.length === 0) return;
+
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute("position", surface.geometry.getAttribute("position"));   // shared: follows the animation
+    geometry.setIndex(new THREE.BufferAttribute(new Uint32Array(edges), 1));
+
+    boundaryLines = new THREE.LineSegments(geometry, boundaryMaterial);
+    boundaryLines.frustumCulled = false;
+    surface.add(boundaryLines);
+}
+
+function disposeBoundaryLines() {
+    if (!boundaryLines) return;
+    surface.remove(boundaryLines);
+    boundaryLines.geometry.deleteAttribute("position");
+    boundaryLines.geometry.dispose();
+    boundaryLines = null;
+}
+
 // ---- surface ----
 
 /** Creates a new surface (new chart). */
 export function setMesh(positionBytes, colorBytes, indexBytes, bounds) {
     if (surface) {
         disposeWire();
+        disposeBoundaryLines();
         heat = null;                    // child of the old surface; geometry and material are not owned by it
         scene.remove(surface);
         surface.geometry.dispose();
@@ -325,13 +352,17 @@ export function getQueryParam(name) {
     return new URLSearchParams(window.location.search).get(name);
 }
 
-/** Sets a query string parameter without reloading the page (and without adding a history entry). */
+/**
+ * Sets a query string parameter without reloading the page (and without adding a history entry).
+ * An empty / null value removes the parameter.
+ */
 export function setQueryParam(name, value) {
     const params = new URLSearchParams(window.location.search);
-    params.set(name, value);
+    if (value === null || value === undefined || value === "") params.delete(name);
+    else params.set(name, value);
     // URLSearchParams writes spaces as "+"; a literal "+" is already escaped as %2B, so this is safe.
     const query = params.toString().replace(/\+/g, "%20");
-    window.history.replaceState(window.history.state, "", window.location.pathname + "?" + query + window.location.hash);
+    window.history.replaceState(window.history.state, "", window.location.pathname + (query ? "?" + query : "") + window.location.hash);
 }
 
 export function resetView() {
@@ -345,9 +376,11 @@ export function dispose() {
     resizeObserver?.disconnect();
     window.removeEventListener("resize", resize);
     controls?.dispose();
+    disposeBoundaryLines();
     disposeWire();
     if (surface) { surface.geometry.dispose(); surface.material.dispose(); }
     wireMaterial.dispose();
+    boundaryMaterial.dispose();
     heatMaterial.dispose();
     renderer?.dispose();
     renderer?.domElement.remove();

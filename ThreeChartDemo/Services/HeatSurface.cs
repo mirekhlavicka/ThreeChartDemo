@@ -5,15 +5,16 @@ namespace ThreeChartDemo.Services;
 
 /// <summary>
 /// Solves the parabolic heat equation u_t = u_xx + u_yy with homogeneous Neumann boundary conditions
-/// and initial value u(x, y, t0) = f(x, y) using Explicit Euler and the cotangent Laplacian.
+/// (Dirichlet u = g_D(x, y, t) on chosen boundary parts) and initial value u(x, y, t0) = f(x, y) using Explicit Euler and the cotangent Laplacian.
 ///
 /// The mesh (uniform or adaptively refined on the initial condition f) and all sparse matrices are
 /// built once up front; time evolution then runs sequentially on a single thread.
 /// </summary>
 public sealed class HeatSurface : PdeSurface
 {
-    private HeatSurface(TriMesh mesh, bool[] valid, float[][] frames, ChartSettings s, double dt, int substepsPerFrame)
-        : base(mesh, valid, frames, s, dt, substepsPerFrame)
+    private HeatSurface(TriMesh mesh, bool[] valid, float[][] frames, ChartSettings s, double dt, int substepsPerFrame,
+                        DirichletBoundary? dirichlet)
+        : base(mesh, valid, frames, s, dt, substepsPerFrame, dirichlet)
     {
     }
 
@@ -51,6 +52,12 @@ public sealed class HeatSurface : PdeSurface
         var operators = CotangentLaplacian.Build(mesh, valid);
         await slicer.YieldIfNeededAsync(ct);
 
+        // Dirichlet vertices: the Euler step computes them like any other vertex, then they are overwritten
+        // by g_D (interpolated linearly in time between the frame times, where g_D is evaluated).
+        var dirichlet = await DirichletBoundary.CreateAsync(mesh, s, valid, slicer, ct);
+        double[]? gFrom = dirichlet?.ValuesAt(s.TMin), gTo = gFrom;
+        dirichlet?.Assign(u, gFrom!, gFrom!, 0);
+
         int nt = s.DivisionsT;
         double frameDt = (s.TMax - s.TMin) / nt;
 
@@ -75,10 +82,16 @@ public sealed class HeatSurface : PdeSurface
 
         for (int k = 1; k <= nt; k++)
         {
+            if (dirichlet is not null)
+            {
+                gFrom = gTo;
+                gTo = dirichlet.TimeDependent ? dirichlet.ValuesAt(s.TMin + (s.TMax - s.TMin) * k / nt) : gFrom;
+            }
             for (int step = 0; step < substepsPerFrame; step++)
             {
                 stepMatrix.Multiply(u, uNext);
                 (u, uNext) = (uNext, u);
+                dirichlet?.Assign(u, gFrom!, gTo!, (step + 1.0) / substepsPerFrame);
 
                 if ((++doneSubsteps & 31) == 0)
                 {
@@ -90,6 +103,6 @@ public sealed class HeatSurface : PdeSurface
         }
 
         progress?.Invoke(1.0);
-        return new HeatSurface(mesh, valid, frames, s, dt, substepsPerFrame);
+        return new HeatSurface(mesh, valid, frames, s, dt, substepsPerFrame, dirichlet);
     }
 }

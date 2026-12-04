@@ -1,12 +1,13 @@
 using System.Diagnostics;
+using ThreeChartDemo.Meshing;
 using ThreeChartDemo.Models;
 
 namespace ThreeChartDemo.Services;
 
 /// <summary>
-/// Owns the mesh buffers for one chart. The grid topology is fixed, so every animation frame
-/// only re-evaluates f(x, y, t) and rewrites the Y coordinate and colour of each vertex.
-/// The index buffer is rebuilt only when the set of defined (finite) vertices changes.
+/// Owns the mesh buffers for one chart. The mesh (the uniform grid, or the domain of the constraints)
+/// is fixed, so every animation frame only re-evaluates f(x, y, t) and rewrites the Y coordinate and
+/// colour of each vertex. The index buffer is rebuilt only when the set of defined (finite) vertices changes.
 /// </summary>
 public sealed class SurfaceMeshBuilder
 {
@@ -24,8 +25,11 @@ public sealed class SurfaceMeshBuilder
     };
 
     private readonly FunctionEvaluator _f;
-    private readonly int _nx, _ny, _nt, _w, _h;
+    private readonly int _nt;
     private readonly double _x0, _x1, _y0, _y1, _t0, _t1;
+
+    private readonly double[] _vx, _vy;   // vertex coordinates (math)
+    private readonly int[] _tris;         // 3 vertex ids per triangle
 
     private readonly double[] _values;
     private readonly float[] _positions;
@@ -43,38 +47,43 @@ public sealed class SurfaceMeshBuilder
     public double FMin { get; private set; } = double.PositiveInfinity;
     public double FMax { get; private set; } = double.NegativeInfinity;
 
-    public SurfaceMeshBuilder(FunctionEvaluator function, ChartSettings s)
+    public SurfaceMeshBuilder(FunctionEvaluator function, ChartSettings s, TriMesh mesh)
     {
         _f = function;
-        _nx = s.DivisionsX; _ny = s.DivisionsY; _nt = s.DivisionsT;
-        _w = _nx + 1; _h = _ny + 1;
+        _nt = s.DivisionsT;
         _x0 = s.XMin; _x1 = s.XMax;
         _y0 = s.YMin; _y1 = s.YMax;
         _t0 = s.TMin; _t1 = s.TMax;
 
-        int count = _w * _h;
+        int count = mesh.VertexCount;
+        _vx = new double[count];
+        _vy = new double[count];
         _values = new double[count];
         _positions = new float[count * 3];
         _colors = new float[count * 3];
         _valid = new bool[count];
         _prevValid = new bool[count];
-        _indices = new uint[_nx * _ny * 6];
+
+        _tris = new int[mesh.TriangleCount * 3];
+        for (int t = 0; t < mesh.TriangleCount; t++)
+            for (int c = 0; c < 3; c++)
+                _tris[t * 3 + c] = mesh.Vertex(t, c);
+        _indices = new uint[_tris.Length];
 
         // math (x, y, f) -> three.js (X, Z = -y, Y = f). X and Z never change, fill them once.
-        for (int j = 0; j < _h; j++)
+        double sx = BoxSize / (_x1 - _x0);
+        double sy = BoxSize / (_y1 - _y0);
+        for (int k = 0; k < count; k++)
         {
-            float z = (float)(BoxSize / 2 - BoxSize * j / _ny);
-            for (int i = 0; i < _w; i++)
-            {
-                int k = j * _w + i;
-                _positions[k * 3 + 0] = (float)(-BoxSize / 2 + BoxSize * i / _nx);
-                _positions[k * 3 + 2] = z;
-            }
+            _vx[k] = mesh.X(k);
+            _vy[k] = mesh.Y(k);
+            _positions[k * 3 + 0] = (float)(-BoxSize / 2 + (_vx[k] - _x0) * sx);
+            _positions[k * 3 + 2] = (float)(BoxSize / 2 - (_vy[k] - _y0) * sy);
         }
     }
 
     public int TimeDivisions => _nt;
-    public int VertexCount => _w * _h;
+    public int VertexCount => _vx.Length;
     public int TriangleCount => _indexCount / 3;
     public double TimeAt(int k) => _t0 + (_t1 - _t0) * k / _nt;
 
@@ -86,31 +95,27 @@ public sealed class SurfaceMeshBuilder
     public double[] Bounds => new[] { _x0, _x1, _y0, _y1, FMin, FMax };
 
     /// <summary>
-    /// Quickly samples f on a coarse grid at several times to seed the display range
+    /// Quickly samples f in a subset of the vertices at several times to seed the display range
     /// (so the height scale is stable from the very first frame).
     /// </summary>
     public void EstimateRange()
     {
-        int cx = Math.Min(_nx, 40), cy = Math.Min(_ny, 40);
+        int stride = Math.Max(1, _vx.Length / 1600);
         int samples = Math.Min(_nt, 24);
 
         for (int s = 0; s <= samples; s++)
         {
             double t = _t0 + (_t1 - _t0) * s / samples;
-            for (int j = 0; j <= cy; j++)
+            for (int k = 0; k < _vx.Length; k += stride)
             {
-                double y = _y0 + (_y1 - _y0) * j / cy;
-                for (int i = 0; i <= cx; i++)
-                {
-                    double v = _f.Evaluate(_x0 + (_x1 - _x0) * i / cx, y, t);
-                    if (double.IsFinite(v)) Expand(v);
-                }
+                double v = _f.Evaluate(_vx[k], _vy[k], t);
+                if (double.IsFinite(v)) Expand(v);
             }
         }
     }
 
     /// <summary>
-    /// Evaluates f at time <paramref name="t"/> on the whole grid and refreshes the buffers.
+    /// Evaluates f at time <paramref name="t"/> in all vertices and refreshes the buffers.
     /// Returns true when the index buffer changed (first call, or the holes moved).
     /// The browser has one thread, so very long evaluations yield now and then to keep the UI alive.
     /// </summary>
@@ -119,24 +124,20 @@ public sealed class SurfaceMeshBuilder
         double frameMin = double.PositiveInfinity, frameMax = double.NegativeInfinity;
 
         var sw = Stopwatch.StartNew();
-        for (int j = 0; j < _h; j++)
+        for (int k = 0; k < _vx.Length; k++)
         {
-            double y = _y0 + (_y1 - _y0) * j / _ny;
-            for (int i = 0; i < _w; i++)
+            double v = _f.Evaluate(_vx[k], _vy[k], t);
+            _values[k] = v;
+            if (double.IsFinite(v))
             {
-                double v = _f.Evaluate(_x0 + (_x1 - _x0) * i / _nx, y, t);
-                _values[j * _w + i] = v;
-                if (double.IsFinite(v))
-                {
-                    if (v < frameMin) frameMin = v;
-                    if (v > frameMax) frameMax = v;
-                }
+                if (v < frameMin) frameMin = v;
+                if (v > frameMax) frameMax = v;
             }
 
-            if (sw.ElapsedMilliseconds > 40)
+            if ((k & 255) == 0 && sw.ElapsedMilliseconds > 40)
             {
                 ct.ThrowIfCancellationRequested();
-                progress?.Invoke((j + 1.0) / _h);
+                progress?.Invoke((k + 1.0) / _vx.Length);
                 await Task.Delay(1, ct);   // lets the UI repaint
                 sw.Restart();
             }
@@ -175,24 +176,16 @@ public sealed class SurfaceMeshBuilder
         return changed;
     }
 
-    /// <summary>2 triangles per cell; cells touching an undefined vertex are skipped (a hole).</summary>
+    /// <summary>Triangles touching an undefined vertex are skipped (a hole).</summary>
     private void RebuildIndices()
     {
         int n = 0;
-        for (int j = 0; j < _ny; j++)
+        for (int i = 0; i < _tris.Length; i += 3)
         {
-            for (int i = 0; i < _nx; i++)
+            int a = _tris[i], b = _tris[i + 1], c = _tris[i + 2];
+            if (_valid[a] && _valid[b] && _valid[c])
             {
-                int v00 = j * _w + i, v10 = v00 + 1, v01 = v00 + _w, v11 = v01 + 1;
-
-                if (_valid[v00] && _valid[v10] && _valid[v01])
-                {
-                    _indices[n++] = (uint)v00; _indices[n++] = (uint)v10; _indices[n++] = (uint)v01;
-                }
-                if (_valid[v10] && _valid[v11] && _valid[v01])
-                {
-                    _indices[n++] = (uint)v10; _indices[n++] = (uint)v11; _indices[n++] = (uint)v01;
-                }
+                _indices[n++] = (uint)a; _indices[n++] = (uint)b; _indices[n++] = (uint)c;
             }
         }
         _indexCount = n;

@@ -2,6 +2,7 @@
 @using System.Globalization
 @using System.Runtime.InteropServices
 @using SpawnDev.BlazorJS.WebWorkers
+@using ThreeChartDemo.Meshing
 @implements IAsyncDisposable
 @inject IJSRuntime JS
 @inject WebWorkerService Workers
@@ -29,13 +30,31 @@
 
         @if (_settings.Mode == ChartMode.Heat)
         {
-            <p class="hint">Solves u_t = u_xx + u_yy with homogeneous Neumann BC (∂u/∂n = 0) via Explicit Euler and cotangent Laplacian.</p>
+            <details class="mode-info">
+                <summary>About heat mode</summary>
+                <p class="hint">Solves u_t = u_xx + u_yy with homogeneous Neumann BC (∂u/∂n = 0, insulated) or Dirichlet BC (u = g_D) on chosen boundary parts, via Explicit Euler and cotangent Laplacian.</p>
+            </details>
         }
         else if (_settings.Mode == ChartMode.Wave)
         {
-            <p class="hint">Solves u_tt + γ u_t = u_xx + u_yy with homogeneous Neumann BC (∂u/∂n = 0) via leapfrog (Störmer–Verlet) and cotangent Laplacian.
-                Waves need ~10–20 vertices per wavelength: use more divisions or the adaptive mesh.</p>
+            <details class="mode-info">
+                <summary>About wave mode</summary>
+                <p class="hint">Solves u_tt + γ u_t = u_xx + u_yy with homogeneous Neumann BC (∂u/∂n = 0, free edge) or Dirichlet BC (u = g_D, driven or fixed edge) on chosen boundary parts, via leapfrog (Störmer–Verlet) and cotangent Laplacian.
+                Waves need ~10–20 vertices per wavelength: use more divisions or the adaptive mesh.
+                Keep f and g compatible with the boundary: ∂f/∂n = 0 on free edges and holes, f = g_D on Dirichlet parts.
+                Otherwise a kink starts at the boundary and leaves ripples (no damping removes them).</p>
+            </details>
         }
+
+        <label>Examples
+            <select @bind="_selectedExample" @bind:after="ApplyExample">
+                <option value="">Choose an example…</option>
+                @foreach (var ex in CurrentExamples)
+                {
+                    <option value="@ex.Name">@ex.Name</option>
+                }
+            </select>
+        </label>
 
         <label for="formula">
             @(_settings.IsPde ? "Initial value u(x, y, t₀) = f(x, y) =" : "f(x, y, t) =")
@@ -50,16 +69,6 @@
                       @bind="_settings.VelocityFormula" @bind:event="oninput"></textarea>
         }
 
-        <label>Examples
-            <select @bind="_selectedExample" @bind:after="ApplyExample">
-                <option value="">Choose an example…</option>
-                @foreach (var ex in CurrentExamples)
-                {
-                    <option value="@ex.Name">@ex.Name</option>
-                }
-            </select>
-        </label>
-
         <div class="grid3">
             <label>X min <input type="number" step="any" @bind="_settings.XMin" /></label>
             <label>X max <input type="number" step="any" @bind="_settings.XMax" /></label>
@@ -73,6 +82,22 @@
             <label>T max <input type="number" step="any" @bind="_settings.TMax" /></label>
             <label>T divisions <input type="number" min="1" max="@ChartSettings.MaxTimeDivisions" @bind="_settings.DivisionsT" /></label>
         </div>
+
+        <button type="button" class="@(_settings.HasConstraints ? "secondary active" : "secondary")" disabled="@_creating" @onclick="OpenConstraints">
+            @(_settings.HasConstraints ? "Constraints (on)…" : "Constraints…")
+        </button>
+        @if (_settings.HasConstraints)
+        {
+            <p class="hint constraints-summary">Domain: <code>@_settings.Constraints</code></p>
+        }
+
+        @if (_settings.IsPde)
+        {
+            <button type="button" class="@(_settings.Dirichlet.Count > 0 ? "secondary active" : "secondary")" disabled="@(_creating || _bcLoading)" @onclick="OpenBoundaryConditionsAsync">
+                @(_bcLoading ? "Tracing the boundary…"
+                    : _settings.Dirichlet.Count > 0 ? $"Boundary conditions ({_settings.Dirichlet.Count} Dirichlet)…" : "Boundary conditions…")
+            </button>
+        }
 
         @if (_settings.Mode == ChartMode.Wave)
         {
@@ -179,6 +204,122 @@
     {
         <button type="button" class="panel-toggle panel-open" @onclick="() => _panelOpen = true" title="Show controls">☰ Controls</button>
     }
+
+    @if (_constraintsOpen)
+    {
+        <div class="modal-backdrop">
+            <div class="modal" role="dialog" aria-modal="true" aria-labelledby="constraints-title" @onkeydown="OnConstraintsKeyDown">
+                <h2 id="constraints-title">Domain constraints</h2>
+                <p class="hint">
+                    The mesh covers only the part of the X / Y rectangle where the condition holds. Write inequalities
+                    <code>L &lt; R</code> or <code>L &gt; R</code> in x and y, combined with <code>and</code>, <code>or</code> and brackets
+                    (<code>and</code> binds stronger than <code>or</code>). Example: <code>(x*x + y*y &lt; 36 and x &lt; 0) or y &gt; 0</code>.
+                    Use <code>pow(x, 2)</code> or <code>x*x</code> (<code>^</code> is not power). Leave empty for the whole rectangle.
+                    Smooth boundaries only for now: kinks inside one inequality (abs, min, max…) get rounded.
+                    The boundary is insulated in heat mode and a reflecting wall in wave mode, unless
+                    Dirichlet conditions are set on its parts (button "Boundary conditions…").
+                </p>
+                <textarea class="formula" rows="5" spellcheck="false" autocomplete="off" @ref="_constraintsInput"
+                          @bind="_constraintsDraft" @bind:event="oninput"></textarea>
+                <label>Examples
+                    <select @bind="_selectedConstraintExample" @bind:after="ApplyConstraintExample">
+                        <option value="">Choose an example…</option>
+                        @foreach (var ex in ConstraintExamples)
+                        {
+                            <option value="@ex.Name">@ex.Name</option>
+                        }
+                    </select>
+                </label>
+                @if (_constraintsError is not null)
+                {
+                    <div class="msg error">@_constraintsError</div>
+                }
+                <div class="modal-buttons">
+                    <button type="button" class="secondary" @onclick="ClearConstraintsAsync">Whole rectangle</button>
+                    <span class="spacer"></span>
+                    <button type="button" class="secondary" @onclick="CloseConstraints">Cancel</button>
+                    <button type="button" class="primary" @onclick="ApplyConstraintsAsync">Apply</button>
+                </div>
+            </div>
+        </div>
+    }
+
+    @if (_bcOpen)
+    {
+        <div class="modal-backdrop">
+            <div class="modal bc-modal" role="dialog" aria-modal="true" aria-labelledby="bc-title" tabindex="-1"
+                 @ref="_bcDialog" @onkeydown="OnBoundaryConditionsKeyDown">
+                <h2 id="bc-title">Boundary conditions</h2>
+                <p class="hint">
+                    Click a part of the boundary (between corners) to give it a Dirichlet condition u = g_D(x, y, t);
+                    the formula may use <code>x</code>, <code>y</code> and the time <code>t</code>. The other parts keep
+                    the homogeneous Neumann condition ∂u/∂n = 0 (@(_settings.Mode == ChartMode.Wave ? "a free, reflecting edge" : "insulated")).
+                    Dirichlet parts are drawn red in the 3D view. Holes where f is undefined stay Neumann.
+                    @if (_settings.Mode == ChartMode.Wave)
+                    {
+                        <span><br />For waves, f should equal g_D on Dirichlet parts at t₀ (and g its time derivative), otherwise a kink front starts at the boundary.</span>
+                    }
+                </p>
+                @{
+                    double sc = BcScale, pad = 0.06 * sc;
+                    string viewBox = Svg(_settings.XMin - pad) + " " + Svg(-_settings.YMax - pad) + " "
+                                     + Svg(_settings.XMax - _settings.XMin + 2 * pad) + " " + Svg(_settings.YMax - _settings.YMin + 2 * pad);
+                }
+                <svg class="bc-view" viewBox="@viewBox" xmlns="http://www.w3.org/2000/svg">
+                    <rect class="bc-box" x="@Svg(_settings.XMin)" y="@Svg(-_settings.YMax)"
+                          width="@Svg(_settings.XMax - _settings.XMin)" height="@Svg(_settings.YMax - _settings.YMin)" />
+                    @for (int i = 0; i < _bcParts.Count; i++)
+                    {
+                        int part = i;
+                        string points = SvgPoints(_bcParts[part]);
+                        <g class="@(_bcDraft[part] is null ? "bc-part" : "bc-part dirichlet")" @onclick="() => ToggleBoundaryPart(part)">
+                            <title>#@(part + 1): @_bcParts[part].Label</title>
+                            <polyline class="bc-hit" points="@points" />
+                            <polyline class="bc-line" points="@points" />
+                        </g>
+                    }
+                    @foreach (var part in _bcParts.Where(p => !p.Closed))
+                    {
+                        <circle class="bc-corner" cx="@Svg(part.X[0])" cy="@Svg(-part.Y[0])" r="@Svg(0.012 * sc)" />
+                    }
+                    @for (int i = 0; i < _bcParts.Count; i++)
+                    {
+                        var (mx, my) = _bcParts[i].Midpoint();
+                        <g><text class="bc-label" x="@Svg(mx)" y="@Svg(-my)" font-size="@Svg(0.045 * sc)">@(i + 1)</text></g>
+                    }
+                </svg>
+                <div class="bc-list">
+                    @for (int i = 0; i < _bcParts.Count; i++)
+                    {
+                        int part = i;
+                        <div class="bc-row">
+                            <label class="check">
+                                <input type="checkbox" checked="@(_bcDraft[part] is not null)" @onchange="() => ToggleBoundaryPart(part)" />
+                                #@(part + 1) <code>@_bcParts[part].Label</code>
+                            </label>
+                            @if (_bcDraft[part] is not null)
+                            {
+                                <span class="bc-formula">u =
+                                    <input type="text" spellcheck="false" autocomplete="off" value="@_bcDraft[part]"
+                                           @oninput="e => _bcDraft[part] = e.Value?.ToString() ?? string.Empty" />
+                                </span>
+                            }
+                        </div>
+                    }
+                </div>
+                @if (_bcError is not null)
+                {
+                    <div class="msg error">@_bcError</div>
+                }
+                <div class="modal-buttons">
+                    <button type="button" class="secondary" @onclick="ClearBoundaryConditionsAsync">All Neumann</button>
+                    <span class="spacer"></span>
+                    <button type="button" class="secondary" @onclick="CloseBoundaryConditions">Cancel</button>
+                    <button type="button" class="primary" @onclick="ApplyBoundaryConditionsAsync">Apply</button>
+                </div>
+            </div>
+        </div>
+    }
 </div>
 
 @code {
@@ -187,9 +328,15 @@
 
     /// <summary>
     /// A sample: f(x, y, t), or initial value f(x, y) (+ initial velocity g(x, y) in wave mode).
-    /// Choosing it applies its own <see cref="Preset"/>, or the mode's preset when it has none.
+    /// Choosing it applies its own <see cref="Preset"/>, or the mode's preset when it has none. An example
+    /// defines the whole problem: also its domain (<paramref name="Constraints"/>, empty = the rectangle)
+    /// and, in heat / wave mode, its Dirichlet boundary parts (none = Neumann everywhere).
     /// </summary>
-    private sealed record Example(string Name, string Formula, string Velocity = "0", Preset? Preset = null);
+    private sealed record Example(string Name, string Formula, string Velocity = "0", Preset? Preset = null,
+                                  string Constraints = "", DirichletCondition[]? Dirichlet = null);
+
+    /// <summary>Dirichlet condition on the boundary part nearest to (x, y).</summary>
+    private static DirichletCondition Bc(double x, double y, string formula) => new(x, y, formula);
 
     /// <summary>
     /// Defaults applied when the mode is switched. Waves need a finer mesh (~10–20 vertices per wavelength)
@@ -212,30 +359,95 @@
         new("Advanced", "x*sin(2*x + t) + y*cos(2*y - t)"),
     };
 
+    // Heat: steady states need t ≈ (domain size)² / π² ≈ 15–30, so those examples run longer.
     private static readonly Example[] HeatExamples =
     {
-        new("Hot & cold peaks (dipole)", "3 * exp(-((x - 2.5)*(x - 2.5) + y*y)) - 3 * exp(-((x + 2.5)*(x + 2.5) + y*y))"),
-        new("Sharp Gaussian pulse (good for adaptive)", "4 * exp(-(x*x + y*y) * 2)"),
-        new("Square block (step, good for adaptive)", "if(max(abs(x), abs(y)) < 2, 1, 0)"),
-        new("Circular ring (good for adaptive)", "exp(-pow(sqrt(x*x + y*y) - 3, 2) * 3)"),
-        new("Corner hot spot (Neumann wall reflection)", "4 * exp(-((x - 5)*(x - 5) + (y - 5)*(y - 5)))"),
-        new("Four spots (quadrupole)", "exp(-((x-3)*(x-3)+(y-3)*(y-3))) + exp(-((x+3)*(x+3)+(y+3)*(y+3))) - exp(-((x-3)*(x-3)+(y+3)*(y+3))) - exp(-((x+3)*(x+3)+(y-3)*(y-3)))"),
+        new("Hot & cold peaks around an insulated hole (dipole)", "3 * exp(-((x - 2.5)*(x - 2.5) + y*y)) - 3 * exp(-((x + 2.5)*(x + 2.5) + y*y))",
+            Constraints: "x*x + y*y > 1.5"),
+        new("Sharp Gaussian pulse in a flower (good for adaptive)", "4 * exp(-(x*x + y*y) * 2)",
+            Constraints: "x*x + y*y < pow(4.5 + 1.2*cos(5*atan2(y, x)), 2)", Preset: new Preset(Divisions: 40, TMax: 12, DivisionsT: 120)),
+        new("Square block in a disk (step, good for adaptive)", "if(max(abs(x), abs(y)) < 2, 1, 0)",
+            Constraints: "x*x + y*y < 36"),
+        new("Circular ring in an ellipse (good for adaptive)", "exp(-pow(sqrt(x*x + y*y) - 3, 2) * 3)",
+            Constraints: "x*x/36 + y*y/16 < 1"),
+        new("Hot spot at the end of an insulated L-shaped corridor", "4 * exp(-((x - 4.5)*(x - 4.5) + (y + 4.5)*(y + 4.5)))",
+            Constraints: "x < 1 or y < 1", Preset: new Preset(Divisions: 40, TMax: 30, DivisionsT: 150)),
+        new("Four spots (quadrupole) in a disk with two holes", "exp(-((x-3)*(x-3)+(y-3)*(y-3))) + exp(-((x+3)*(x+3)+(y+3)*(y+3))) - exp(-((x-3)*(x-3)+(y+3)*(y+3))) - exp(-((x+3)*(x+3)+(y-3)*(y-3)))",
+            Constraints: "x*x + y*y < 36 and pow(x - 3, 2) + y*y > 1.5 and pow(x + 3, 2) + y*y > 1.5"),
         new("Cosine eigenmode", "cos(x / 2) * cos(y / 2)"),
-        new("Insulated circular disk (domain hole)", "if(x*x + y*y <= 30, sin(x) + cos(y), sqrt(-1))"),
+        new("Insulated disk (heat stays, levels out to the mean)", "sin(x) + cos(y)",
+            Constraints: "x*x + y*y < 30"),
+        new("Hot & cold walls (Dirichlet ±1, insulated top & bottom)", "0",
+            Dirichlet: [Bc(-6.28, 0, "1"), Bc(6.28, 0, "-1")], Preset: new Preset(Divisions: 40, TMax: 30, DivisionsT: 150)),
+        new("Annulus: hot inner ring, cold outer ring (→ ln r)", "0",
+            Constraints: "x*x + y*y < 36 and x*x + y*y > 4",
+            Dirichlet: [Bc(2, 0, "1"), Bc(6, 0, "0")], Preset: new Preset(Divisions: 40, TMax: 20, DivisionsT: 150)),
+        new("Cold pipe cools an insulated plate", "1",
+            Constraints: "x*x + y*y > 1",
+            Dirichlet: [Bc(1, 0, "0")], Preset: new Preset(Divisions: 40, TMax: 40, DivisionsT: 160)),
+        new("Heat exchanger: hot pipe & cold pipe in an insulated plate", "0",
+            Constraints: "pow(x + 3, 2) + y*y > 1 and pow(x - 3, 2) + y*y > 1",
+            Dirichlet: [Bc(-2, 0, "1"), Bc(2, 0, "-1")], Preset: new Preset(Divisions: 40, TMax: 30, DivisionsT: 150)),
+        new("L-shaped room: radiator & window (heat flows round the corner)", "0.5",
+            Constraints: "x < 1 or y < 1",
+            Dirichlet: [Bc(6.28, -2.64, "1"), Bc(-2.64, 6.28, "0")], Preset: new Preset(Divisions: 40, TMax: 40, DivisionsT: 160)),
+        new("Flower heat sink: hot core, cold petals", "0",
+            Constraints: "x*x + y*y < pow(4.5 + 1.2*cos(5*atan2(y, x)), 2) and x*x + y*y > 1",
+            Dirichlet: [Bc(1, 0, "1"), Bc(5.7, 0, "0")], Preset: new Preset(Divisions: 40, TMax: 12, DivisionsT: 120)),
+        new("Rotating rim temperature (disk, time-dependent)", "x / 6",
+            Constraints: "x*x + y*y < 36",
+            Dirichlet: [Bc(6, 0, "cos(atan2(y, x) - t)")], Preset: new Preset(Divisions: 40, TMax: 12.57, DivisionsT: 126)),
+        new("Periodic heating of a flat edge (temperature waves decay with depth)", "0",
+            Constraints: "x*x + y*y < 36 and y < 3",
+            Dirichlet: [Bc(0, 3, "sin(t)")], Preset: new Preset(Divisions: 40, TMax: 25.13, DivisionsT: 200)),
     };
 
     // Wave speed is 1. Plane waves u = h(x - t) start with g = -h'(x), so they travel in +x only.
+    // Wave data must be compatible with the boundary conditions (∂f/∂n = 0 on Neumann parts, holes included;
+    // f = g_D and g = ∂g_D/∂t on Dirichlet parts), otherwise a kink front starts at the boundary and leaves
+    // dispersive noise that does not die out. So the pulses below keep away from the walls.
+    // A driven boundary starts with sin(ωt)·(1 − exp(−t²)): u and u_t both start at 0, so no kink front.
     private static readonly Example[] WaveExamples =
     {
         new("Gaussian pulse (circular wave)", "3 * exp(-(x*x + y*y))"),
         new("Plane wave → reflection at Neumann wall", "2 * exp(-pow(x - 2, 2))", "4 * (x - 2) * exp(-pow(x - 2, 2))"),
-        new("Plane wave hits a round obstacle (hole)", "if(x*x + y*y <= 2, sqrt(-1), 2 * exp(-pow(x + 3.5, 2)))", "4 * (x + 3.5) * exp(-pow(x + 3.5, 2))"),
-        new("Two pulses (interference)", "3 * exp(-(pow(x - 2.5, 2) + y*y)) + 3 * exp(-(pow(x + 2.5, 2) + y*y))"),
-        new("Corner pulse (wall reflections)", "3 * exp(-(pow(x - 3.5, 2) + pow(y - 3.5, 2)))"),
-        new("Velocity kick (f = 0, mean of g > 0: u drifts up)", "0", "4 * exp(-(x*x + y*y))"),
+        new("Plane wave hits a round obstacle (Neumann: sound-hard)", "2 * exp(-2 * pow(x + 4, 2))", "8 * (x + 4) * exp(-2 * pow(x + 4, 2))",
+            new Preset(Divisions: 80, TMax: 20, DivisionsT: 200),
+            Constraints: "x*x + y*y > 2"),
+        new("Plane wave hits a round obstacle (Dirichlet u = 0: sound-soft)", "2 * exp(-2 * pow(x + 4, 2))", "8 * (x + 4) * exp(-2 * pow(x + 4, 2))",
+            new Preset(Divisions: 80, TMax: 20, DivisionsT: 200),
+            Constraints: "x*x + y*y > 2",
+            Dirichlet: [Bc(1.414, 0, "0")]),
+        new("Two pulses in a round pool (interference)", "3 * exp(-(pow(x - 2.5, 2) + y*y)) + 3 * exp(-(pow(x + 2.5, 2) + y*y))", "0",
+            Constraints: "x*x + y*y < 36"),
+        new("L-shaped room: pulse diffracts round the re-entrant corner", "3 * exp(-2 * (pow(x - 3.5, 2) + pow(y + 3.5, 2)))", "0",
+            Constraints: "x < 1 or y < 1"),
+        new("Velocity kick in a flower pool (f = 0, mean of g > 0: u drifts up)", "0", "4 * exp(-(x*x + y*y))",
+            Constraints: "x*x + y*y < pow(4.5 + 1.2*cos(5*atan2(y, x)), 2)"),
         new("Standing eigenmode cos(x/2)·cos(y/2), ω = 1/√2", "cos(x / 2) * cos(y / 2)", "0",
             new Preset(Divisions: 40, TMax: 17.77, DivisionsT: 180)),      // exactly two periods 2·2π√2
-        new("Square block (step: dispersion ripples, good for adaptive)", "if(max(abs(x), abs(y)) < 1.5, 1, 0)"),
+        new("Square block in a stadium (step: dispersion ripples, good for adaptive)", "if(max(abs(x), abs(y)) < 1.5, 1, 0)", "0",
+            Constraints: "pow(max(abs(x) - 2.5, 0), 2) + y*y < 9"),
+        new("Elliptic mirror: pulse at one focus refocuses at the other", "3 * exp(-2 * (pow(x + 4.472, 2) + y*y))", "0",
+            new Preset(Divisions: 80, TMax: 14, DivisionsT: 140),
+            Constraints: "x*x/36 + y*y/16 < 1"),
+        new("Drum: disk with a fixed rim (Dirichlet u = 0)", "3 * exp(-((x - 2)*(x - 2) + y*y))",
+            Constraints: "x*x + y*y < 36",
+            Dirichlet: [Bc(6, 0, "0")]),
+        new("Stadium drum (chaotic billiard), fixed rim", "3 * exp(-2 * (pow(x - 3, 2) + pow(y - 1, 2)))", "0",
+            new Preset(Divisions: 80, TMax: 20, DivisionsT: 200),
+            Constraints: "pow(max(abs(x) - 2.5, 0), 2) + y*y < 9",
+            Dirichlet: [Bc(0, 3, "0")]),
+        new("Curved channel: fixed ends, free banks", "3 * exp(-2 * (x*x + pow(y + 2, 2)))", "0",
+            Constraints: "x*x + y*y < 36 and y < x*x/4 + 1 and y > x*x/4 - 5",
+            Dirichlet: [Bc(-4.77, 3.64, "0"), Bc(4.77, 3.64, "0")]),
+        new("Double slit: driven left wall, interference behind the slits", "0", "0",
+            new Preset(Divisions: 90, TMax: 14, DivisionsT: 280),
+            Constraints: "x < -0.25 or x > 0.25 or (y > 1.4 and y < 2.6) or (y > -2.6 and y < -1.4)",
+            Dirichlet: [Bc(-6.28, 0, "sin(3*t) * (1 - exp(-t*t))")]),
+        new("Resonance: left edge driven at the 3rd eigenfrequency, right edge fixed", "0", "0",
+            new Preset(Divisions: 40, TMax: 60, DivisionsT: 300),
+            Dirichlet: [Bc(-6.28, 0, "sin(0.7504*t) * (1 - exp(-t*t))"), Bc(6.28, 0, "0")]),
     };
 
     private static Example[] ExamplesOf(ChartMode mode) => mode switch
@@ -246,6 +458,39 @@
     };
 
     private Example[] CurrentExamples => ExamplesOf(_settings.Mode);
+
+    /// <summary>A sample domain for the constraints dialog (sized for the default rectangle ±6.28).</summary>
+    private sealed record ConstraintExample(string Name, string Text);
+
+    private static readonly ConstraintExample[] ConstraintExamples =
+    {
+        new("Disk", "x*x + y*y < 36"),
+        new("Half disk ∪ upper half", "(x*x + y*y < 36 and x < 0) or y > 0"),
+        new("Annulus", "x*x + y*y < 36 and x*x + y*y > 4"),
+        new("Disk with two holes", "x*x + y*y < 36 and pow(x - 3, 2) + y*y > 1.5 and pow(x + 3, 2) + y*y > 1.5"),
+        new("L-shape (re-entrant corner)", "x < 1 or y < 1"),
+        new("Flower", "x*x + y*y < pow(4.5 + 1.2*cos(5*atan2(y, x)), 2)"),
+        new("Stadium", "pow(max(abs(x) - 2.5, 0), 2) + y*y < 9"),
+        new("Between two parabolas", "x*x + y*y < 36 and y < x*x/4 + 1 and y > x*x/4 - 5"),
+        new("Ellipse with an off-centre hole", "x*x/36 + y*y/16 < 1 and pow(x - 2, 2) + y*y > 2.25"),
+    };
+
+    // Constraints dialog
+    private bool _constraintsOpen;
+    private bool _focusConstraints;
+    private string _constraintsDraft = "";
+    private string? _constraintsError;
+    private string _selectedConstraintExample = "";
+    private ElementReference _constraintsInput;
+
+    // Boundary conditions dialog (heat / wave): one formula per Dirichlet part, null = Neumann
+    private bool _bcOpen;
+    private bool _bcLoading;
+    private bool _focusBc;
+    private IReadOnlyList<BoundaryPart> _bcParts = [];
+    private string?[] _bcDraft = [];
+    private string? _bcError;
+    private ElementReference _bcDialog;
 
     private string _selectedExample = "";
 
@@ -279,6 +524,17 @@
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
+        if (_focusConstraints && _constraintsOpen)
+        {
+            _focusConstraints = false;
+            await _constraintsInput.FocusAsync();
+        }
+        if (_focusBc && _bcOpen)
+        {
+            _focusBc = false;
+            await _bcDialog.FocusAsync();      // so that Escape closes it
+        }
+
         if (!firstRender) return;
 
         _tCount = _settings.DivisionsT;
@@ -291,12 +547,10 @@
         var mode = await _module.InvokeAsync<string?>("getQueryParam", "mode");
         if (string.Equals(mode, "heat", StringComparison.OrdinalIgnoreCase))
         {
-            SwitchMode(ChartMode.Heat);
             UseExample(ChartMode.Heat, HeatExamples[0]);
         }
         else if (string.Equals(mode, "wave", StringComparison.OrdinalIgnoreCase))
         {
-            SwitchMode(ChartMode.Wave);
             UseExample(ChartMode.Wave, WaveExamples[0]);
         }
 
@@ -311,10 +565,22 @@
                     string.Equals(e.Name, sampleName.Trim(), StringComparison.OrdinalIgnoreCase));
                 if (sample is not null)
                 {
-                    if (m != _settings.Mode) SwitchMode(m);
                     UseExample(m, sample);
                     break;
                 }
+            }
+        }
+
+        // ?constraints=<name of a constraint example>
+        var constraintsName = await _module.InvokeAsync<string?>("getQueryParam", "constraints");
+        if (!string.IsNullOrWhiteSpace(constraintsName))
+        {
+            var domain = ConstraintExamples.FirstOrDefault(e =>
+                string.Equals(e.Name, constraintsName.Trim(), StringComparison.OrdinalIgnoreCase));
+            if (domain is not null && domain.Text != _settings.Constraints)
+            {
+                _settings.Constraints = domain.Text;
+                _settings.Dirichlet.Clear();        // they were chosen on another boundary
             }
         }
 
@@ -328,13 +594,10 @@
         if (mode == ChartMode.Wave)
             _settings.VelocityFormula = example.Velocity;
         ApplyPreset(example.Preset ?? ModePreset(mode));
-    }
 
-    /// <summary>Sets the mode together with its default divisions and time range.</summary>
-    private void SwitchMode(ChartMode mode)
-    {
-        _settings.Mode = mode;
-        ApplyPreset(ModePreset(mode));
+        // The example defines the domain and the boundary conditions too (copies: the dialog edits the list).
+        _settings.Constraints = example.Constraints;
+        _settings.Dirichlet = (example.Dirichlet ?? []).Select(c => new DirichletCondition(c.X, c.Y, c.Formula)).ToList();
     }
 
     private void ApplyPreset(Preset p)
@@ -348,19 +611,15 @@
     {
         if (_settings.Mode == mode) return;
 
-        SwitchMode(mode);
+        // The new mode starts from its first example, with everything it defines: formulas, preset,
+        // domain (constraints) and boundary conditions.
+        UseExample(mode, ExamplesOf(mode)[0]);
         _error = null;
 
-        // Replace the formula only when it is an example of another mode (keep the user's own formulas).
-        var examples = ExamplesOf(mode);
-        if (!examples.Any(e => e.Formula == _settings.Formula)
-            && new[] { FunctionExamples, HeatExamples, WaveExamples }.Any(list => list.Any(e => e.Formula == _settings.Formula)))
-        {
-            UseExample(mode, examples[0]);
-        }
-
-        if (_module is not null)
-            await _module.InvokeVoidAsync("setQueryParam", "mode", mode switch
+        if (_module is null) return;
+        await _module.InvokeVoidAsync("setQueryParam", "sample", "");         // belonged to the old mode
+        await _module.InvokeVoidAsync("setQueryParam", "constraints", "");
+        await _module.InvokeVoidAsync("setQueryParam", "mode", mode switch
             {
                 ChartMode.Heat => "heat",
                 ChartMode.Wave => "wave",
@@ -377,6 +636,18 @@
         _error = _info = null;
         var validation = _settings.Validate();
         if (validation is not null) { _error = validation; return; }
+        if (_settings.HasConstraints)
+        {
+            try
+            {
+                DomainExpression.Parse(_settings.Constraints);
+            }
+            catch (FormatException ex)
+            {
+                _error = "Invalid constraints: " + ex.Message;
+                return;
+            }
+        }
 
         _busy = _creating = true;
         _progress = 0;
@@ -419,6 +690,7 @@
 
                 await _module.InvokeVoidAsync("setMesh",
                     ToBytes(pde.Positions), ToBytes(pde.Colors), ToBytes(pde.Indices), pde.Bounds);
+                await _module.InvokeVoidAsync("setBoundaryLines", ToBytes(pde.DirichletEdges));
 
                 _pde = pde;
                 _adaptive = null;
@@ -449,7 +721,8 @@
             }
             else
             {
-                var builder = new SurfaceMeshBuilder(function, _settings);   // snapshot of the settings
+                var mesh = await DomainMesher.CreateInitialMeshAsync(_settings, new TimeSlicer());
+                var builder = new SurfaceMeshBuilder(function, _settings, mesh);   // snapshot of the settings
                 builder.EstimateRange();
                 await builder.UpdateAsync(builder.TimeAt(0), p => { _progress = p; StateHasChanged(); });
 
@@ -615,7 +888,7 @@
     {
         double t = b.TimeAt(_tIndex);
         _tText = t.ToString("G5", CultureInfo.InvariantCulture);
-        _info = $"Uniform grid: {b.VertexCount:N0} vertices, {b.TriangleCount:N0} triangles. " +
+        _info = $"{(_settings.HasConstraints ? "Constrained domain" : "Uniform grid")}: {b.VertexCount:N0} vertices, {b.TriangleCount:N0} triangles. " +
                 $"f range [{b.FMin:G4}, {b.FMax:G4}]. Frame: {ms} ms.";
     }
 
@@ -632,20 +905,27 @@
     {
         double t = p.TimeAt(k);
         _tText = t.ToString("G5", CultureInfo.InvariantCulture);
-        string meshKind = p.AdaptiveMesh ? "adaptive fixed mesh" : "uniform mesh";
+        string meshKind = p.AdaptiveMesh ? "adaptive fixed mesh" : _settings.HasConstraints ? "constrained domain mesh" : "uniform mesh";
         string mesh = $"{meshKind}, main thread): {p.VertexCount:N0} vertices, {p.TriangleCount:N0} triangles, ";
         string range = $"u range [{p.FMin:G4}, {p.FMax:G4}]. {what}: {ms} ms.";
+        string bc = p.DirichletParts == 0
+            ? "Neumann BC. "
+            : $"Dirichlet BC on {p.DirichletParts} boundary part{(p.DirichletParts == 1 ? "" : "s")}{(p.DirichletTimeDependent ? " (time-dependent)" : "")}, Neumann elsewhere. ";
+        if (p.UnmatchedDirichlet > 0)
+            bc += $"{p.UnmatchedDirichlet} condition{(p.UnmatchedDirichlet == 1 ? "" : "s")} ignored (no boundary part near its point). ";
 
         if (p is WaveSurface w)
         {
             string energy = w.Damping > 0
                 ? $"Energy E = {w.Energy(k):G5} (E₀ = {w.Energy(0):G5}, damped). "
-                : $"Energy E = {w.Energy(k):G5} (max drift {w.MaxRelativeEnergyDrift:P3}). ";
-            _info = $"Wave eq. ({mesh}dt = {p.TimeStep:G3} ({p.SubstepsPerFrame} leapfrog substeps/frame). " + energy + range;
+                : p.DirichletTimeDependent
+                    ? $"Energy E = {w.Energy(k):G5} (E₀ = {w.Energy(0):G5}, driven by the boundary). "
+                    : $"Energy E = {w.Energy(k):G5} (max drift {w.MaxRelativeEnergyDrift:P3}). ";
+            _info = $"Wave eq. ({mesh}dt = {p.TimeStep:G3} ({p.SubstepsPerFrame} leapfrog substeps/frame). " + bc + energy + range;
         }
         else
         {
-            _info = $"Heat eq. ({mesh}dt = {p.TimeStep:G3} ({p.SubstepsPerFrame} Euler substeps/frame). " + range;
+            _info = $"Heat eq. ({mesh}dt = {p.TimeStep:G3} ({p.SubstepsPerFrame} Euler substeps/frame). " + bc + range;
         }
     }
 
@@ -660,11 +940,188 @@
         {
             UseExample(_settings.Mode, sample);
 
-            // remember the choice in the address bar (no reload): ?sample=Plane%20wave
+            // remember the choice in the address bar (no reload): ?sample=Plane%20wave; the example brings its own domain
             if (_module is not null)
+            {
                 await _module.InvokeVoidAsync("setQueryParam", "sample", sample.Name);
+                await _module.InvokeVoidAsync("setQueryParam", "constraints", "");
+            }
         }
         _selectedExample = "";      // show the placeholder again, so the same example can be picked twice
+    }
+
+    // ---------------------------------------------------------------- constraints dialog
+
+    private void OpenConstraints()
+    {
+        _constraintsDraft = _settings.Constraints;
+        _constraintsError = null;
+        _constraintsOpen = true;
+        _focusConstraints = true;
+    }
+
+    private void CloseConstraints() => _constraintsOpen = false;
+
+    private void OnConstraintsKeyDown(KeyboardEventArgs e)
+    {
+        if (e.Key == "Escape") CloseConstraints();
+    }
+
+    private void ApplyConstraintExample()
+    {
+        var sample = ConstraintExamples.FirstOrDefault(e => e.Name == _selectedConstraintExample);
+        if (sample is not null)
+        {
+            _constraintsDraft = sample.Text;
+            _constraintsError = null;
+        }
+        _selectedConstraintExample = "";
+    }
+
+    /// <summary>Checks the draft, stores it and redraws the chart on the new domain.</summary>
+    private async Task ApplyConstraintsAsync()
+    {
+        string text = _constraintsDraft.Trim();
+        if (text.Length > 0)
+        {
+            try
+            {
+                DomainExpression.Parse(text);
+            }
+            catch (FormatException ex)
+            {
+                _constraintsError = ex.Message;
+                return;
+            }
+        }
+
+        if (text != _settings.Constraints)
+            _settings.Dirichlet.Clear();            // the boundary parts changed: choose them again
+        _settings.Constraints = text;
+        _constraintsOpen = false;
+
+        // Remember an example in the address bar (?constraints=Annulus); own text or no constraints remove it.
+        if (_module is not null)
+            await _module.InvokeVoidAsync("setQueryParam", "constraints",
+                ConstraintExamples.FirstOrDefault(e => e.Text == text)?.Name ?? "");
+
+        await CreateChartAsync();
+    }
+
+    private async Task ClearConstraintsAsync()
+    {
+        _constraintsDraft = "";
+        await ApplyConstraintsAsync();
+    }
+
+    // ---------------------------------------------------------------- boundary conditions dialog
+
+    /// <summary>Traces the boundary of the current domain and opens the dialog with the current conditions.</summary>
+    private async Task OpenBoundaryConditionsAsync()
+    {
+        _error = null;
+        var validation = _settings.Validate();
+        if (validation is not null) { _error = validation; return; }
+
+        _bcLoading = true;
+        try
+        {
+            if (_settings.HasConstraints) DomainExpression.Parse(_settings.Constraints);
+            _bcParts = await DomainMesher.GetBoundaryPartsAsync(_settings, new TimeSlicer());
+        }
+        catch (FormatException ex)
+        {
+            _error = "Invalid constraints: " + ex.Message;
+            return;
+        }
+        catch (Exception ex)
+        {
+            _error = ex.Message;
+            return;
+        }
+        finally
+        {
+            _bcLoading = false;
+        }
+
+        if (_bcParts.Count == 0)
+        {
+            _error = "The domain is empty: there is no boundary to choose from.";
+            return;
+        }
+
+        _bcDraft = new string?[_bcParts.Count];
+        foreach (var c in _settings.Dirichlet)
+        {
+            int p = BoundaryPart.Nearest(_bcParts, c.X, c.Y, 0.05 * BcScale);
+            if (p >= 0) _bcDraft[p] = c.Formula;
+        }
+        _bcError = null;
+        _bcOpen = true;
+        _focusBc = true;
+    }
+
+    private void CloseBoundaryConditions() => _bcOpen = false;
+
+    private void OnBoundaryConditionsKeyDown(KeyboardEventArgs e)
+    {
+        if (e.Key == "Escape") CloseBoundaryConditions();
+    }
+
+    private void ToggleBoundaryPart(int part)
+    {
+        _bcDraft[part] = _bcDraft[part] is null ? "0" : null;
+        _bcError = null;
+    }
+
+    /// <summary>Checks the formulas, stores one condition per Dirichlet part (at its midpoint) and recomputes.</summary>
+    private async Task ApplyBoundaryConditionsAsync()
+    {
+        var conditions = new List<DirichletCondition>();
+        for (int i = 0; i < _bcParts.Count; i++)
+        {
+            string? formula = _bcDraft[i]?.Trim();
+            if (formula is null) continue;
+            if (formula.Length == 0) { _bcError = $"Part #{i + 1}: enter a formula g_D(x, y, t) (e.g. 0)."; return; }
+            try
+            {
+                _ = new FunctionEvaluator(formula, allowTime: true);
+            }
+            catch (FormatException ex)
+            {
+                _bcError = $"Part #{i + 1}: {ex.Message}";
+                return;
+            }
+            var (x, y) = _bcParts[i].Midpoint();
+            conditions.Add(new DirichletCondition(x, y, formula));
+        }
+
+        _settings.Dirichlet = conditions;
+        _bcOpen = false;
+        await CreateChartAsync();
+    }
+
+    private async Task ClearBoundaryConditionsAsync()
+    {
+        Array.Fill(_bcDraft, null);
+        await ApplyBoundaryConditionsAsync();
+    }
+
+    private double BcScale => Math.Max(_settings.XMax - _settings.XMin, _settings.YMax - _settings.YMin);
+
+    /// <summary>A number for SVG attributes (invariant culture, y already negated by the caller).</summary>
+    private static string Svg(double v) => v.ToString("0.#####", CultureInfo.InvariantCulture);
+
+    /// <summary>SVG points of a part: SVG's y axis points down, so y is negated.</summary>
+    private static string SvgPoints(BoundaryPart part)
+    {
+        var sb = new System.Text.StringBuilder(part.X.Length * 16);
+        for (int i = 0; i < part.X.Length; i++)
+        {
+            if (i > 0) sb.Append(' ');
+            sb.Append(Svg(part.X[i])).Append(',').Append(Svg(-part.Y[i]));
+        }
+        return sb.ToString();
     }
 
     private async Task OnWireframeChanged(ChangeEventArgs e)
